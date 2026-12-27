@@ -205,4 +205,148 @@ class PostsController extends Controller
         // gagal -> tampilkan form lagi dengan isian lama dan pesan error
         return view('posts/createPost', ['old' => $data, 'errors' => $res['errors'], 'error' => $res['error']]);
     }
+
+    /* ==================== WEB SERVICE XML ==================== */
+
+    /**
+     * GET /public/posts dengan Accept: application/xml
+     */
+    public function getRequestXml(Request $request)
+    {
+        $res = $this->sendXmlRequest('GET', '/public/posts', ['Accept: application/xml']);
+
+        return view('posts/getRequestXml', ['results' => $res['posts'], 'error' => $res['error']]);
+    }
+
+    /**
+     * POST /posts dengan body XML (data contoh)
+     */
+    public function postRequestXml(Request $request)
+    {
+        $res = $this->createPostViaXml([
+            'title'   => 'Ini adalah Title',
+            'content' => 'Ini adalah Content',
+            'status'  => 'published',
+        ]);
+
+        return view('posts/postRequestXml', ['result' => $res['result'], 'error' => $res['error']]);
+    }
+
+    public function createXml(Request $request)
+    {
+        return view('posts/createPost', ['old' => [], 'errors' => [], 'error' => null, 'format' => 'xml']);
+    }
+
+    public function storeXml(Request $request)
+    {
+        $data = [
+            'title'   => (string) $request->input('title'),
+            'content' => (string) $request->input('content'),
+            'status'  => (string) $request->input('status'),
+        ];
+
+        $res = $this->createPostViaXml($data);
+
+        if ($res['result']) {
+            return view('posts/postRequestXml', ['result' => $res['result'], 'error' => null]);
+        }
+
+        return view('posts/createPost', ['old' => $data, 'errors' => $res['errors'], 'error' => $res['error'], 'format' => 'xml']);
+    }
+
+    /**
+     * Login (JSON) untuk ambil token, lalu kirim post baru dalam bentuk XML.
+     */
+    private function createPostViaXml(array $data)
+    {
+        $login = $this->sendRequest('POST', '/auth/login', ['Accept: application/json', 'Content-Type: application/json'], [
+            'email'    => env('SERVICE_EMAIL'),
+            'password' => env('SERVICE_PASSWORD'),
+        ]);
+
+        $token = isset($login['body']['token']) ? $login['body']['token'] : null;
+
+        if (!$token) {
+            $pesan = $login['error'] ?: 'status ' . $login['status'] . ', cek SERVICE_EMAIL dan SERVICE_PASSWORD di file .env';
+            return ['result' => null, 'errors' => [], 'error' => 'Login ke Web Service gagal: ' . $pesan];
+        }
+
+        // array PHP -> XML
+        $xml = new \SimpleXMLElement('<?xml version="1.0" encoding="UTF-8"?><post/>');
+        foreach ($data as $key => $value) {
+            $xml->{$key} = $value; // karakter seperti & dan < otomatis di-escape
+        }
+
+        $res = $this->sendXmlRequest('POST', '/posts', [
+            'Accept: application/xml',
+            'Content-Type: application/xml',
+            'Authorization: Bearer ' . $token,
+        ], $xml->asXML());
+
+        $result = isset($res['posts'][0]) ? $res['posts'][0] : null;
+
+        return ['result' => $result, 'errors' => $res['errors'], 'error' => $res['error']];
+    }
+
+    /**
+     * Request cURL untuk XML, hasilnya sudah diubah menjadi array post.
+     */
+    private function sendXmlRequest($method, $path, $headers, $body = null)
+    {
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_URL, $this->serviceUrl() . $path);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 15);
+
+        if ($method === 'POST') {
+            curl_setopt($ch, CURLOPT_POST, true);
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+        }
+
+        $result    = curl_exec($ch);
+        $curlError = curl_error($ch);
+        $status    = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        $out = ['posts' => [], 'errors' => [], 'error' => null];
+
+        if ($curlError) {
+            $out['error'] = 'Tidak bisa terhubung ke Web Service: ' . $curlError;
+            return $out;
+        }
+
+        // parse XML tanpa memunculkan warning kalau respons bukan XML
+        libxml_use_internal_errors(true);
+        $parsed = simplexml_load_string((string) $result);
+        libxml_clear_errors();
+
+        if ($status === 400) {
+            // error validasi, bisa berupa XML atau JSON
+            $errors = json_decode((string) $result, true);
+            if (!is_array($errors) && $parsed !== false) {
+                $errors = [];
+                foreach ($parsed->children() as $field) {
+                    $errors[$field->getName()] = trim(strip_tags($field->asXML()));
+                }
+            }
+            $out['errors'] = is_array($errors) ? $errors : [];
+            $out['error']  = 'Data belum valid, periksa isian.';
+        } elseif ($status !== 200 && $status !== 201) {
+            $out['error'] = 'Web Service membalas status ' . $status;
+        } elseif ($parsed === false) {
+            $out['error'] = 'Respons bukan XML. Pastikan LumenServiceApp mendukung Accept: application/xml.';
+        } else {
+            // ambil semua elemen yang punya <id> dan <title>, apa pun nama pembungkusnya
+            foreach ($parsed->xpath('//*[id and title]') as $item) {
+                $post = [];
+                foreach (['id', 'user_id', 'title', 'content', 'status', 'created_at', 'updated_at'] as $key) {
+                    $post[$key] = (string) $item->{$key};
+                }
+                $out['posts'][] = $post;
+            }
+        }
+
+        return $out;
+    }
 }

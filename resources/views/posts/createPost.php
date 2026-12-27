@@ -8,6 +8,8 @@
     foreach ($msgs as $m) { $out .= '<div class="text-danger small">' . $e($m) . '</div>'; }
     return $out;
   };
+  $format = isset($format) ? $format : 'json';
+  $action = $format === 'xml' ? '/posts/create-xml' : '/posts/create';
   $status = isset($old['status']) ? $old['status'] : 'published';
 ?>
 <html>
@@ -20,7 +22,7 @@
       <?php if (!empty($error)) { ?>
         <div class="alert alert-danger"><?php echo $e($error); ?></div>
       <?php } ?>
-      <form method="POST" action="/posts/create">
+      <form method="POST" action="<?php echo $action; ?>">
         <div class="form-group">
           <label for="title">Title</label>
           <input type="text" class="form-control" id="title" name="title" value="<?php echo $val('title'); ?>" required minlength="5" />
@@ -40,7 +42,7 @@
           <?php echo $fieldErrors('status'); ?>
         </div>
         <button type="submit" class="btn btn-primary">Simpan</button>
-        <a href="/posts/get-request-json" class="btn btn-secondary">Lihat List Post</a>
+        <a href="/posts/get-request-<?php echo $format; ?>" class="btn btn-secondary">Lihat List Post</a>
       </form>
     </div>
   </body>
